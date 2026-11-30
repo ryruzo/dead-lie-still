@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dead Lie Still: Overseer</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&icon_names=add,skip_next,undo,visibility,visibility_off&display=block">
+  <link rel="stylesheet" href="{{ asset('style.css') }}">
+</head>
+<body>
+  <!-- The map fills the whole window; everything else floats above it. -->
+  <div id="map-box">
+    <svg id="map" preserveAspectRatio="none"></svg>
+  </div>
+
+  <header id="topbar" class="float">
+    <h1>Dead Lie Still <span class="sub">overseer</span></h1>
+    <div id="status"></div>
+    <div class="controls">
+      <!-- Text on wide screens, square icon buttons on phones. -->
+      <button id="btn-resolve" class="primary" title="End round" aria-label="End round"><span class="icon">skip_next</span><span class="label">End round</span></button>
+      <button id="btn-undo" title="Undo round" aria-label="Undo round"><span class="icon">undo</span><span class="label">Undo round</span></button>
+      <button id="btn-new" title="New game" aria-label="New game"><span class="icon">add</span><span class="label">New game</span></button>
+    </div>
+  </header>
+
+  <aside id="panel" class="float">
+    <section class="card" id="setup-card">
+      <h2>Setup</h2>
+      <div class="row">
+        <input id="new-name" placeholder="player name">
+        <button id="btn-add">Add player</button>
+      </div>
+      <p class="muted">Select a player, then click a tile to choose their starting location.</p>
+      <button id="btn-start" class="primary">Start game</button>
+    </section>
+
+    <section class="card" id="selected-card"></section>
+
+    <section class="card">
+      <h2>Players &amp; rogues</h2>
+      <table id="entities"></table>
+    </section>
+
+    <section class="card">
+      <h2>Round log <select id="log-round"></select></h2>
+      <pre id="log"></pre>
+    </section>
+  </aside>
+
+  <div class="map-controls">
+    <button id="toggle-coords" class="coords-btn" title="Show coordinates" aria-label="Toggle coordinates"><span class="icon">visibility_off</span></button>
+    <button id="zoom-in" title="Zoom in">+</button>
+    <button id="zoom-out" title="Zoom out">−</button>
+    <button id="zoom-fit" class="reset" title="Reset view" aria-label="Reset view">↻</button>
+  </div>
+  <div id="map-hint"></div>
+
+  <div id="map-tip" role="tooltip"></div>
+  <div id="dialog" hidden></div>
+  <div id="toast"></div>
+  <script src="{{ asset('app.js') }}"></script>
+</body>
+</html>

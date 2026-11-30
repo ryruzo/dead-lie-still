@@ -1,0 +1,226 @@
+"""Rule tests for game.py. Run with:  py -3 -m pytest  (or  py -3 test_game.py)"""
+from game import Game
+
+
+def setup(*specs, seed=1):
+    """specs: (name, (q, r)). Returns (game, ids)."""
+    g = Game(seed)
+    ids = []
+    for name, pos in specs:
+        pid = g.add_player(name)
+        g.place(pid, *pos)
+        ids.append(pid)
+    g.start()
+    return g, ids
+
+
+def st(g, pid, **kw):
+    g.entities[pid].update(kw)
+
+
+def atk(g, a, t, pri=True):
+    g.add_action(a, {"type": "attack", "target": t, "priority": pri})
+
+
+def trade(g, a, t, tok, pri=True):
+    g.add_action(a, {"type": "trade", "target": t, "token": tok,
+                     "priority": pri})
+
+
+def test_readme_killer_example():
+    # X: 2 lives. A, B, C, D attack X in that order, X rebuilds -> C kills.
+    g, (x, a, b, c, d) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (0, 1)),
+                               ("C", (-1, 0)), ("D", (0, -1)))
+    st(g, x, lives=2, B=2)          # +1 B production -> 3 B for one rebuild
+    for pid, r in ((a, 4), (b, 3), (c, 2), (d, 1)):   # R after gen: 5,4,3,2
+        st(g, pid, R=r)
+        atk(g, pid, x)
+    g.add_action(x, {"type": "rebuild"})
+    g.resolve_round()
+    X = g.entities[x]
+    assert X["rogue"] and X["killer"] == c
+    assert g.entities[c]["B"] == 1 + 1   # own 1 + produced 1 + X's 0 left
+    for pid in (a, b, c, d):
+        assert g.entities[pid]["points"] == 1
+
+
+def test_downed_player_cannot_attack_or_trade():
+    g, (a, b, c) = setup(("A", (0, 0)), ("B", (1, 0)), ("C", (2, 0)))
+    st(g, a, R=4)
+    st(g, b, lives=1, R=2, B=5)
+    atk(g, a, b)          # A goes first (more R), downs B
+    atk(g, b, a)          # cancelled: B downed
+    trade(g, b, c, "B")   # cancelled: B downed (no dumping)
+    g.resolve_round()
+    assert g.entities[a]["lives"] == 3
+    assert g.entities[b]["rogue"] and g.entities[b]["killer"] == a
+    assert g.entities[c]["B"] == 2           # 1 start + 1 produced, no gift
+    assert g.entities[a]["B"] == 2 + 6       # gets B's 5 + 1 produced
+
+
+def test_priority_attack_before_move_and_regular_after():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (2, 0)))
+    st(g, a, R=3)
+    st(g, b, R=1)
+    atk(g, a, b, pri=False)                      # regular, after B moves
+    g.add_action(b, {"type": "move", "to": [3, 0]})
+    g.resolve_round()
+    assert g.entities[b]["lives"] == 3           # out of range after move
+    assert g.entities[a]["R"] == 2               # produced B; 1 R spent
+    g2, (a2, b2) = setup(("A", (0, 0)), ("B", (2, 0)))
+    st(g2, a2, R=3)
+    atk(g2, a2, b2, pri=True)
+    g2.add_action(b2, {"type": "move", "to": [3, 0]})
+    g2.resolve_round()
+    assert g2.entities[b2]["lives"] == 2
+
+
+def test_out_of_range_trade_refunded():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (3, 0)))
+    trade(g, a, b, "R")
+    g.resolve_round()
+    assert g.entities[a]["R"] == 1 and g.entities[b]["R"] == 1
+
+
+def test_no_same_round_rogue_relay_but_rogue_can_fund():
+    g, (a, b, r) = setup(("A", (0, 0)), ("B", (4, 0)), ("R", (-4, 0)))
+    st(g, r, rogue=True, pos=None)
+    st(g, r, R=0)
+    trade(g, a, r, "R")             # player -> rogue: step 7
+    trade(g, r, b, "R")             # rogue -> player: step 3, rogue has 1 R
+    g.resolve_round()
+    assert g.entities[b]["R"] == 2  # funded by the rogue's produced R
+    assert g.entities[r]["R"] == 1  # A's token arrives after
+    # Relay of A's token is impossible same round: rogue starts 0 and spies.
+    g2, (a2, b2, r2) = setup(("A", (0, 0)), ("B", (4, 0)), ("R", (-4, 0)))
+    st(g2, r2, rogue=True, pos=None, R=0)
+    g2.set_production(r2, "spy", b2)
+    trade(g2, a2, r2, "R")
+    trade(g2, r2, b2, "R")
+    g2.resolve_round()
+    assert g2.entities[b2]["R"] == 1 and g2.entities[r2]["R"] == 1
+
+
+def test_affordability_tiebreak_and_spy_notice():
+    g, (a, b, c, r) = setup(("A", (0, 0)), ("B", (1, 0)), ("C", (2, 0)),
+                            ("Rg", (0, 4)))
+    st(g, r, rogue=True, pos=None)
+    st(g, a, R=1)        # players produce B: only 1 affordable attack
+    st(g, b, R=3)        # 3 affordable attacks
+    for _ in range(10):
+        atk(g, a, c)     # padding with unaffordable attacks does not help
+    for _ in range(3):
+        atk(g, b, c)
+    g.set_production(r, "spy", c)
+    g.resolve_round()
+    C = g.entities[c]
+    assert C["rogue"] and C["killer"] == b   # B's 3 attacks went first
+    assert any("killer: B" in p["text"] for p in g.entities[r]["private_log"])
+    assert any("spied on" in p["text"] for p in C["private_log"])
+
+
+def test_most_targeted_player_is_hit_first():
+    # ME has 3 attacks on each of A and B; A and B have 2 each on ME.
+    # ME is targeted by 4 affordable attacks, A and B by 3 each, so the
+    # attacks on ME go first and ME is downed before striking back.
+    g, (a, b, me) = setup(("A", (0, 0)), ("B", (0, 0)), ("ME", (1, 0)))
+    st(g, me, R=100)
+    for pid in (a, b):
+        st(g, pid, R=2)
+        for _ in range(2):
+            atk(g, pid, me)
+    for _ in range(3):
+        atk(g, me, a)
+        atk(g, me, b)
+    g.resolve_round()
+    assert g.entities[me]["rogue"]
+    assert g.entities[a]["lives"] == 3 and g.entities[b]["lives"] == 3
+    assert g.entities[me]["R"] == 100          # all 6 attacks refunded
+
+
+def test_rebuild_cap_and_points_and_game_over():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (1, 0)))
+    st(g, a, lives=5, B=5)
+    g.add_action(a, {"type": "rebuild"})
+    g.resolve_round()
+    assert g.entities[a]["lives"] == 5 and g.entities[a]["B"] == 3
+    st(g, a, R=5)
+    for _ in range(4):
+        atk(g, a, b)
+    g.resolve_round()
+    assert g.phase == "over" and g.winner == a
+    assert g.entities[a]["points"] == 1
+    assert g.entities[b]["points"] == 0
+
+
+def test_moves_stay_valid_after_reorder_and_remove():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (-3, 0)))
+    st(g, a, R=5)
+    g.add_action(a, {"type": "move", "to": [1, 0]})    # E
+    g.add_action(a, {"type": "move", "to": [2, -1]})   # NE
+    g.add_action(a, {"type": "rebuild"})
+    g.move_action(a, 1, -1)       # swap the two moves: NE then E
+    g.remove_action(a, 0)         # drop NE: only E remains
+    assert g.planned_position(a) == [1, 0]
+    g.resolve_round()
+    assert g.entities[a]["pos"] == [1, 0]
+    # A reorder or removal that would leave the map is refused.
+    g2, (c, d) = setup(("C", (4, 0)), ("D", (0, 0)))
+    g2.add_action(c, {"type": "move", "dir": [-1, 0]})  # W to (3, 0)
+    g2.add_action(c, {"type": "move", "dir": [1, -1]})  # NE to (4, -1)
+    try:
+        g2.remove_action(c, 0)    # NE from (4, 0) is off the map
+        assert False, "expected refusal"
+    except Exception as err:
+        assert "off the map" in str(err)
+
+
+def test_undo():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (1, 0)))
+    atk(g, a, b)
+    g.resolve_round()
+    g.undo()
+    assert g.round == 1 and g.entities[b]["lives"] == 3
+    assert g.entities[a]["actions"]
+
+
+def test_queue_is_kept_in_performing_order():
+    g, (a, b, r) = setup(("A", (0, 0)), ("B", (1, 0)), ("R", (-4, 0)))
+    st(g, r, rogue=True, pos=None)
+    g.add_action(a, {"type": "rebuild"})                      # step 8
+    trade(g, a, r, "R")                                       # step 7
+    atk(g, a, b, pri=False)                                   # step 6
+    g.add_action(a, {"type": "move", "dir": [-1, 0]})         # step 4
+    atk(g, a, b, pri=True)                                    # step 2
+    trade(g, a, b, "B", pri=False)                            # step 5
+    trade(g, a, b, "B", pri=True)                             # step 3
+    atk(g, a, b, pri=True)                                    # step 2
+    E = g.entities[a]
+    assert [g.action_step(E, x) for x in E["actions"]] == [2, 2, 3, 4, 5, 6, 7, 8]
+    g.move_action(a, 0, 1)            # two priority attacks: allowed
+    try:
+        g.move_action(a, 1, 1)        # attack past a trade: refused
+        assert False, "expected refusal"
+    except Exception as err:
+        assert "same step" in str(err)
+
+
+def test_flag_upload():
+    g, (a, b) = setup(("A", (0, 0)), ("B", (1, 0)))
+    g.set_flag(a, "data:image/png;base64,AAAA", 2)
+    assert g.entities[a]["flag"].startswith("data:image/png")
+    assert g.entities[a]["flag_aspect"] == 2
+    try:
+        g.set_flag(b, "data:image/jpeg;base64,AAAA")
+        assert False, "expected refusal"
+    except Exception as err:
+        assert "PNG" in str(err)
+    g.set_flag(a, None)
+    assert g.entities[a]["flag"] is None
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

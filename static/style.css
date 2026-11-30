@@ -1,0 +1,356 @@
+:root {
+  --bg: #15171c;
+  --panel: #1f232b;
+  --panel2: #282d37;
+  --text: #e4e6eb;
+  --muted: #8b93a3;
+  --accent: #4f8cff;
+  --red: #df6b69;
+  --blue: #5d97e3;
+  --tile: #2a2f3a;
+  --tile-stroke: #3a4150;
+  --range: #1b2232;   /* darker than --tile, a little bluer */
+  --move: #2f5a3d;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* ---------------------------------------------------------------- layout
+   The map fills the window like a maps app; the top bar, side panel and map
+   controls float above it. app.js measures the panels and writes how much of
+   the map they cover into --inset-* so the map fits the uncovered area. */
+:root { --inset-top: 0px; --inset-right: 0px; --inset-bottom: 0px; --panel-w: 420px; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+
+#map-box {
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(circle, #262b35 1px, transparent 1px) 0 0 / 22px 22px,
+    #181b21;
+}
+#map {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;       /* we handle pan/pinch ourselves */
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+#map.panning, #map.panning .tile, #map.panning .token { cursor: grabbing; }
+
+.float { position: fixed; z-index: 10; }
+.float, .card { box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45); }
+
+/* The top bar spans the full width, flush with the top and both sides. */
+header.float {
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  background: var(--panel);
+  box-shadow: none;
+}
+header h1 { font-size: 17px; margin: 0; white-space: nowrap; }
+header .sub { color: var(--muted); font-weight: normal; font-size: 13px; }
+#status { color: var(--muted); }
+#status:empty { display: none; }
+#status b { color: var(--text); }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }   /* anchored right */
+.controls .icon { display: none; }
+
+/* The panel spans the window's full height with padding around the cards,
+   so the cards' shadows aren't clipped by its scroll area; the panel itself
+   is transparent, unshadowed and lets clicks through between cards. */
+aside.float {
+  top: var(--inset-top);      /* below the top bar (set by app.js) */
+  right: 0;
+  bottom: 0;
+  width: calc(var(--panel-w) + 36px);
+  padding: 12px 12px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;     /* the gaps between cards let the map through */
+  box-shadow: none;
+  scrollbar-width: thin;
+}
+aside > * { pointer-events: auto; flex-shrink: 0; }
+
+.map-controls {
+  position: fixed;
+  z-index: 10;
+  right: calc(var(--inset-right) + 12px);   /* top right of the map, */
+  top: calc(var(--inset-top) + 12px);        /* left of the sidebar */
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.map-controls button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  background: rgba(31, 35, 43, 0.96);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.map-controls button.reset { font-size: 14px; }
+.map-controls button.coords-btn { margin-bottom: 6px; }
+.icon {
+  font-family: "Material Symbols Outlined";
+  font-size: 18px;
+  line-height: 1;
+  font-weight: normal;
+  font-style: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "liga";
+}
+#map-hint {
+  position: fixed;
+  z-index: 10;
+  top: calc(var(--inset-top) + 8px);
+  left: 12px;
+  max-width: calc(100vw - var(--inset-right) - 72px);  /* clear of the map buttons */
+  padding: 5px 12px;
+  border-radius: 16px;
+  background: rgba(31, 35, 43, 0.92);
+  color: var(--muted);
+  pointer-events: none;
+}
+#map-hint:empty { display: none; }
+
+@media (max-width: 760px) {
+  /* On phones the top bar spans the width: sit just below it. */
+  .map-controls { top: calc(var(--inset-top) + 8px); right: 8px; }
+  header {
+    gap: 6px 10px;
+    padding: 6px 10px;
+  }
+  header h1 { font-size: 15px; }
+  .controls { gap: 6px; flex-wrap: nowrap; }
+  /* Square icon buttons so the controls fit beside the title. */
+  .controls button { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+  .controls .label { display: none; }
+  .controls .icon { display: inline; font-size: 20px; }
+  header.float { flex-wrap: nowrap; }
+  /* Side panel becomes a bottom sheet. */
+  aside.float {
+    top: auto; left: 0; right: 0; bottom: 0;
+    width: auto;
+    max-height: 45vh;
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+    gap: 8px;
+    background: var(--bg);
+    border-top: 1px solid var(--tile-stroke);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.5);
+    pointer-events: auto;
+  }
+  aside .card { box-shadow: none; }
+}
+
+.tile { fill: var(--tile); stroke: var(--tile-stroke); stroke-width: 1; cursor: pointer; }
+.map-border { fill: var(--tile-stroke); pointer-events: none; }
+.tile.in-range { fill: var(--range); }
+.tile.move-option { fill: var(--move); }
+/* Hover darkens whatever is on the tile: empty tiles (any highlight) via a
+   filter, players via a dark tint on their transparent top polygon. */
+.tile:hover { filter: brightness(0.8); }
+.token:hover { fill: rgba(0, 0, 0, 0.2); }
+#map.panning .tile:hover { filter: none; }
+#map.panning .token:hover { fill: transparent; }
+.coord { fill: #4b5262; font-size: 7px; pointer-events: none; text-anchor: middle; display: none; }
+#map.show-coords .coord { display: inline; }
+
+.token { cursor: pointer; stroke: none; stroke-linejoin: round; }
+.player.downed { opacity: 0.5; }
+.token.selected { stroke: #fff; stroke-width: 2.5; }
+.ring { fill: none; stroke-width: 2.5; stroke-linejoin: round; pointer-events: none; }
+.ring.move { stroke: #6fe39a; }
+/* In-range players: the in-range tile colour, twice the selected outline's
+   width (RANGE_BAND in app.js), entirely inside the player's hexagon; mitred
+   corners keep the edge flush. The player's colour/flag is cropped under it. */
+.ring.range { stroke: var(--range); stroke-width: 5; stroke-linejoin: miter; }
+.path { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 4 3; opacity: 0.8; pointer-events: none; }
+.ghost { fill: none; stroke-width: 2; stroke-dasharray: 3 2; pointer-events: none; }
+
+aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card { background: var(--panel); border-radius: 8px; padding: 12px; }
+.card h2 { font-size: 15px; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
+.card h3 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.muted { color: var(--muted); }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+
+button, input, select {
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--tile-stroke);
+  border-radius: 5px;
+  padding: 5px 9px;
+  font: inherit;
+}
+button { cursor: pointer; }
+/* Buttons are flat (no outline); text boxes and dropdowns keep theirs. */
+button, .file-btn { border-color: transparent; }
+button:hover:not(:disabled), .file-btn:hover { background: #343a46; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: #6a9dff; }
+button.small { padding: 1px 7px; font-size: 12px; }
+button.on, button.on:hover:not(:disabled) { background: #2f5a3d; }
+input[type=number] { width: 60px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--panel2); }
+th { color: var(--muted); font-weight: 600; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover { background: var(--panel2); }
+tr.sel { background: #2b3550; }
+.flag-swatch { width: 14px; height: 14px; object-fit: cover; border-radius: 3px; margin-right: 6px; vertical-align: middle; flex-shrink: 0; }
+.file-btn { display: inline-block; background: var(--panel2); border: 1px solid transparent; border-radius: 5px; padding: 5px 9px; cursor: pointer; }
+.file-btn input { display: none; }
+/* Target picker (custom dropdown with flag/colour + name). */
+.picker { position: relative; display: inline-block; }
+.picker-btn { display: inline-flex; align-items: center; gap: 0; max-width: 220px; border-color: var(--tile-stroke); }
+.picker-btn .caret { margin-left: 8px; color: var(--muted); font-size: 11px; }
+.picker-btn.out, .picker-btn.out:hover:not(:disabled) { background: rgba(223, 107, 105, 0.18); color: var(--red); }
+.picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-list {
+  position: absolute; z-index: 20; top: calc(100% + 4px); left: 0;
+  min-width: 100%; max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column; padding: 4px;
+  background: var(--panel2); border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.picker-list[hidden] { display: none; }
+.picker-opt { display: flex; align-items: center; gap: 0; width: 100%; text-align: left; background: transparent; white-space: nowrap; }
+.picker-opt.current { background: #343a46; }
+.picker-opt.out { color: var(--red); }
+.picker .badge { margin-left: 6px; }
+.picker .token-dot { width: 10px; height: 10px; margin-right: 6px; }
+.picker .spy-eye { display: inline; font-size: 16px; margin-right: 6px; color: var(--muted); }
+body.picking #map .token { cursor: crosshair; }
+.token-toggle { padding: 4px 7px; line-height: 0; min-width: 30px; min-height: 26px; }
+.token-toggle .icon { font-size: 16px; color: var(--text); }
+/* Toggle with text: "Produce (red dot)" / "(eye) Spy on". */
+.token-toggle.labelled { display: inline-flex; align-items: center; gap: 6px; line-height: 1.4; padding: 4px 10px; }
+.token-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; }
+.token-dot.R { background: var(--red); }
+.token-dot.B { background: var(--blue); }
+/* Player colour swatch: square, the same size and shape as a flag swatch. */
+.dot { display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 6px; vertical-align: middle; flex-shrink: 0; }
+.R { color: var(--red); font-weight: 600; }
+.B { color: var(--blue); font-weight: 600; }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 9px; background: var(--panel2); color: var(--muted); }
+.badge.rogue { background: #4a2d5a; color: #e2c4f2; }
+.badge.dead { background: #5a2d2d; color: #f2c4c4; }
+
+.stats { display: flex; gap: 18px; font-size: 15px; margin: 4px 0 8px; flex-wrap: wrap; align-items: center; }
+.stat > span { display: inline-flex; align-items: center; gap: 4px; }
+.stat-heart { color: #fff; font-size: 16px; line-height: 1; }
+.stat-n { margin-left: 2px; }
+.queue-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* A heading with its control on the same line (e.g. Production + toggle). */
+.inline-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inline-head button, .inline-head select { text-transform: none; letter-spacing: normal; font-weight: normal; color: var(--text); }
+.snapshot { display: inline-flex; align-items: center; gap: 12px; text-transform: none; letter-spacing: normal; font-weight: normal; }
+.snapshot .token-dot { width: 11px; height: 11px; }
+.snapshot .stat-n { color: var(--text); }
+.stat-compact { display: none !important; }
+.card h2 .points { margin-left: auto; font-weight: 600; color: var(--muted); }
+@media (max-width: 760px) {
+  .stat-full { display: none !important; }
+  .stat-compact { display: inline-flex !important; }
+}
+
+ol.queue { margin: 0; padding-left: 22px; }
+ol.queue li { padding: 3px 0; }
+ol.queue li .warn { color: #f5a623; font-size: 12px; }
+ol.queue li .warn[title] { cursor: help; }
+ol.queue li button { margin-left: 2px; }
+
+.privlog { max-height: 180px; overflow: auto; font-size: 12.5px; }
+.privlog div { padding: 1px 0; }
+.privlog .rnd { color: var(--muted); margin-right: 6px; }
+
+pre#log {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  background: var(--bg);
+  padding: 8px;
+  border-radius: 5px;
+}
+
+#map-tip {
+  position: fixed;
+  z-index: 40;
+  display: none;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(31, 35, 43, 0.96);   /* same as the floating panels */
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Confirmation dialog. */
+#dialog {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  background: rgba(10, 12, 16, 0.6);
+}
+#dialog[hidden] { display: none; }
+.dialog-card {
+  width: min(380px, 100%);
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 18px 18px 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.dialog-card h2 { font-size: 16px; margin: 0 0 6px; }
+.dialog-card p { margin: 0 0 16px; color: var(--muted); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+button.danger { background: var(--red); color: #fff; }
+button.danger:hover:not(:disabled) { background: #e8817f; }
+
+#toast {
+  position: fixed;
+  z-index: 50;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #5a2d2d;
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 6px;
+  display: none;
+  max-width: 90vw;
+}
