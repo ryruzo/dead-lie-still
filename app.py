@@ -1,6 +1,6 @@
 """Flask backend for the Dead Lie Still overseer test tool.
 
-Run with:  py -3 app.py   then open http://127.0.0.1:5000
+Run with:  py -3 app.py   then open http://127.0.0.1:5050
 """
 import os
 import threading
@@ -150,4 +150,4 @@ def undo():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, port=5050)
