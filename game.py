@@ -398,12 +398,16 @@ class Game:
                     A["R"] -= 1
                     res = "out of range, 1 R spent, no damage"
                     tell(A, f"Attack on {T['name']}: unsuccessful.")
+                    # The target learns of the miss, not who made it.
+                    tell(T, "An attack on you failed: you were out of "
+                            "range. The attacker spent 1 R.")
                 else:
                     A["R"] -= 1
                     T["lives"] -= 1
                     attacks_on[t_id].append(a_id)
                     res = f"hit, {T['name']} now at {T['lives']} L"
                     tell(A, f"Attack on {T['name']}: successful.")
+                    tell(T, "You were attacked: -1 L.")
                 log(f"{A['name']} attacks {T['name']}{tag}: {res}.")
 
         def run_trades(recs, title):
@@ -530,20 +534,45 @@ class Game:
         # 10. Blue tokens go to killers
         log("== 10. Blue tokens to killers ==")
         died_set = set(died)
+        # Only the first N successful hits took lives, where N is the
+        # target's lives at the start of the round plus successful rebuilds.
+        # The killer is the attacker with the most of those hits; a tie goes
+        # to the tied attacker whose first counted hit came earliest.
+        for i in died:
+            total = snap[i]["lives"] + rebuilt[i]
+            counted = attacks_on[i][:max(total, 0)]
+            hits = defaultdict(int)
+            first = {}
+            for j, a_id in enumerate(counted):
+                hits[a_id] += 1
+                first.setdefault(a_id, j)
+            ents[i]["killer"] = max(
+                hits, key=lambda a_id: (hits[a_id], -first[a_id]),
+                default=None)
+
+        def recipient(i):
+            """Follow killers through players eliminated this round to the
+            first one still a player. None if the chain ends without a
+            killer or loops back on itself."""
+            seen = {i}
+            k = ents[i]["killer"]
+            while k in died_set:
+                if k in seen:
+                    return None
+                seen.add(k)
+                k = ents[k]["killer"]
+            return k
+
+        # Work out every destination before moving any tokens, so each
+        # eliminated player's own blue tokens are passed on exactly once.
+        amounts = {i: ents[i]["B"] for i in died}
         for i in died:
             e = ents[i]
-            total = snap[i]["lives"] + rebuilt[i]
-            seq = attacks_on[i]
-            killer = None
-            if seq:
-                k = min(max(total, 1), len(seq)) - 1
-                for j in range(k, -1, -1):
-                    if seq[j] not in died_set:
-                        killer = seq[j]
-                        break
-            amount = e["B"]
+            killer, to = e["killer"], recipient(i)
+            amount = amounts[i]
             e["B"] = 0
-            e["killer"] = killer
+            if to:
+                ents[to]["B"] += amount
             if killer:
                 ents[killer]["B"] += amount
                 log(f"{e['name']}'s killer is {name(killer)}, who receives "
@@ -551,10 +580,22 @@ class Game:
                 tell(e, f"You were eliminated. Your killer is "
                         f"{name(killer)}.")
             else:
-                log(f"{e['name']} has no living killer; {amount} B removed "
-                    "from the game.")
-                tell(e, "You were eliminated. No living player killed you; "
-                        "your blue tokens were removed.")
+                tell(e, "You were eliminated. No player killed you; your "
+                        "blue tokens were removed.")
+            if killer and to == killer:
+                log(f"{e['name']}'s killer is {name(killer)}, who receives "
+                    f"{amount} B.")
+            elif killer and to:
+                log(f"{e['name']}'s killer is {name(killer)}, who was also "
+                    f"eliminated; {amount} B passes along the chain to "
+                    f"{name(to)}.")
+            elif killer:
+                log(f"{e['name']}'s killer is {name(killer)}, but the chain "
+                    f"of killers ends with no surviving player; {amount} B "
+                    "removed from the game.")
+            else:
+                log(f"{e['name']} has no killer; {amount} B removed from the "
+                    "game.")
         if not died:
             log("(none)")
 

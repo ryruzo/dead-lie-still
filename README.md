@@ -18,6 +18,7 @@ The game takes place over a series of rounds lasting exactly 1 day. Players and 
 Player locations are public. Players and rogues always know their own lives (if applicable), token counts, and chosen actions. Everything else about other players and rogues is hidden: their lives, token counts, chosen actions, and action results. The only exceptions:
 * Players who are eliminated learn who their killer is.
 * Players know whether each of their attacks was successful (dealt damage).
+* Players know each time they were attacked, but not by whom. This covers attacks that dealt damage and attacks that failed because they were out of range (so players who move away learn whether their evasion worked, and that the attacker spent the token).
 * Players and rogues know whether each of their trades was successful (the target received the token).
 * Players and rogues know who traded to them.
 * Rogues can learn about players by spying.
@@ -116,11 +117,11 @@ All trades, including trades made by or to rogues, use the trading tiebreakers.
 
 ### Killer
 
-The killer of an eliminated player receives all of that player's blue tokens. The killer is the acting player of the attack that brings the target down to 0 lives, counting lives gained through Rebuild. For example:
-* X: 2 lives. Order: A attacks X, B attacks X, C attacks X, D attacks X, X rebuilds.
-* X becomes a rogue. X had 3 lives in total \(including rebuild\), so C is the killer.
+The killer of an eliminated player receives all of that player's blue tokens. The killer is the player who landed the most attacks on the target that round that counted towards removing lives. If the target had N lives in total that round \(lives at the start of the round plus lives gained through successful Rebuilds\), only the first N successful attacks on them count; attacks after that, which take lives below 0, do not. If attackers are tied, the killer is the tied attacker who landed a counted attack first. For example:
+* C: 2 lives. Order: A attacks C twice, then B attacks C three times. C rebuilds.
+* C had 3 lives in total \(including rebuild\), so only the first 3 attacks count: A has 2 valid hits and B has 1. A is the killer.
 
-Only attackers who are still players at the end of the round can be killers. If the attacker found above becomes a rogue in the same round, the killer is the most recent earlier attacker of the target who is still a player. If there is no such attacker, the eliminated player's blue tokens are removed from the game.
+If the killer also becomes a rogue that round, the blue tokens are passed on along the chain: the killer's own killer receives both the killer's blue tokens and the target's. This continues until the tokens reach a player who is still a player at the end of the round. If the chain ends without one \(for example, two players who killed each other\), the blue tokens are removed from the game.
 
 ### Clarifications
 

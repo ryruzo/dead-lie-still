@@ -28,20 +28,22 @@ def trade(g, a, t, tok, pri=True):
 
 
 def test_readme_killer_example():
-    # X: 2 lives. A, B, C, D attack X in that order, X rebuilds -> C kills.
-    g, (x, a, b, c, d) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (0, 1)),
-                               ("C", (-1, 0)), ("D", (0, -1)))
-    st(g, x, lives=2, B=2)          # +1 B production -> 3 B for one rebuild
-    for pid, r in ((a, 4), (b, 3), (c, 2), (d, 1)):   # R after gen: 5,4,3,2
-        st(g, pid, R=r)
-        atk(g, pid, x)
-    g.add_action(x, {"type": "rebuild"})
+    # C: 2 lives + 1 rebuild = 3 counted hits. A attacks C twice, then B
+    # attacks C three times. Counted: A, A, B. A has the most: A is killer.
+    g, (a, b, c) = setup(("A", (0, 0)), ("B", (1, 0)), ("C", (0, 1)))
+    st(g, c, lives=2, B=2)          # +1 B production -> 3 B for one rebuild
+    st(g, a, R=2)
+    st(g, b, R=3)
+    atk(g, a, c)
+    atk(g, a, c)                    # priority: before B's regular attacks
+    for _ in range(3):
+        atk(g, b, c, pri=False)
+    g.add_action(c, {"type": "rebuild"})
     g.resolve_round()
-    X = g.entities[x]
-    assert X["rogue"] and X["killer"] == c
-    assert g.entities[c]["B"] == 1 + 1   # own 1 + produced 1 + X's 0 left
-    for pid in (a, b, c, d):
-        assert g.entities[pid]["points"] == 1
+    C = g.entities[c]
+    assert C["rogue"] and C["killer"] == a
+    assert g.entities[a]["B"] == 2           # own 1 + produced 1 + C's 0
+    assert g.entities[a]["points"] == g.entities[b]["points"] == 1
 
 
 def test_downed_player_cannot_attack_or_trade():
@@ -224,3 +226,88 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_killer_is_attacker_with_most_counted_hits():
+    # X: 2 L + 1 rebuild = 3 counted hits. A lands 2 (priority), then B 1.
+    # The old "finishing blow" rule would pick B; now A has the most.
+    g, (x, a, b, c) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (0, 1)),
+                            ("C", (-1, 0)))
+    st(g, x, lives=2, B=2)                  # +1 produced -> 3 B: one rebuild
+    st(g, a, R=2)
+    st(g, b, R=1)
+    st(g, c, R=1)
+    atk(g, a, x)
+    atk(g, a, x)
+    atk(g, b, x, pri=False)
+    atk(g, c, x, pri=False)                 # 4th hit: not counted
+    g.add_action(x, {"type": "rebuild"})
+    g.resolve_round()
+    assert g.entities[x]["rogue"] and g.entities[x]["killer"] == a
+
+
+def test_killer_tie_goes_to_earliest_counted_hit():
+    g, (x, a, b) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (0, 1)))
+    st(g, x, lives=2)
+    st(g, a, R=1)
+    st(g, b, R=1)
+    atk(g, a, x)                            # priority: lands first
+    atk(g, b, x, pri=False)                 # regular: lands second
+    g.resolve_round()
+    assert g.entities[x]["killer"] == a
+
+
+def test_blue_tokens_chain_through_eliminated_killer():
+    # A lands 2 of X's 3 counted hits, so A is X's killer. A is then downed
+    # by D the same round, so X's and A's blue tokens both go to D.
+    g, (x, a, b, d) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (0, 1)),
+                            ("D", (2, 0)))
+    st(g, x, B=5)
+    st(g, a, R=2, lives=1, B=4)
+    st(g, b, R=1)
+    st(g, d, R=1)
+    atk(g, a, x)
+    atk(g, a, x)
+    atk(g, d, a)                            # A is downed after attacking
+    atk(g, b, x, pri=False)
+    g.resolve_round()
+    X, A, D = g.entities[x], g.entities[a], g.entities[d]
+    assert X["rogue"] and X["killer"] == a
+    assert A["rogue"] and A["killer"] == d
+    assert X["B"] == A["B"] == 0
+    assert D["B"] == 2 + 6 + 5              # own+produced, X's 6, A's 5
+    assert g.entities[b]["B"] == 2
+
+
+def test_blue_tokens_removed_when_killer_chain_loops():
+    # B hits A, A downs B, then C downs A. A's counted hits: B then C (a
+    # tie, B first) so B killed A; A killed B. The chain loops with no
+    # surviving player, so both players' blue tokens leave the game.
+    g, (a, b, c) = setup(("A", (0, 0)), ("B", (1, 0)), ("C", (0, 1)))
+    st(g, a, lives=2, R=1, B=3)
+    st(g, b, lives=1, R=1, B=7)
+    st(g, c, R=1)
+    atk(g, b, a)                            # A is most targeted: goes first
+    atk(g, a, b)
+    atk(g, c, a, pri=False)
+    g.resolve_round()
+    A, B, C = g.entities[a], g.entities[b], g.entities[c]
+    assert A["rogue"] and B["rogue"]
+    assert A["killer"] == b and B["killer"] == a
+    assert A["B"] == B["B"] == 0 and C["B"] == 2
+
+
+def test_target_told_of_hits_and_misses_but_not_attacker():
+    g, (x, a, b) = setup(("X", (0, 0)), ("A", (1, 0)), ("B", (2, 0)))
+    st(g, a, R=1)
+    st(g, b, R=1)
+    st(g, x, R=1)
+    atk(g, a, x)                            # priority, before the move: hit
+    g.add_action(x, {"type": "move", "dir": [-1, 0]})
+    atk(g, b, x, pri=False)                 # X now 3 tiles from B: miss
+    g.resolve_round()
+    log = [p["text"] for p in g.entities[x]["private_log"]]
+    assert "You were attacked: -1 L." in log
+    assert any("failed: you were out of range" in t for t in log)
+    assert not any("A" in t.split() or "B" in t.split() for t in log)
+    assert g.entities[x]["lives"] == 2
