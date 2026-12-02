@@ -7,9 +7,10 @@
   --accent: #4f8cff;
   --red: #df6b69;
   --blue: #5d97e3;
-  --tile: #2a2f3a;
-  --tile-stroke: #3a4150;
-  --range: #1b2232;   /* darker than --tile, a little bluer */
+  --tile: #20242c;
+  --tile-stroke: #3a4150;   /* UI borders */
+  --map-stroke: #2d323d;    /* tile borders and the map outline */
+  --range: #151a26;   /* darker than --tile, a little bluer */
   --move: #2f5a3d;
 }
 
@@ -36,7 +37,13 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
     radial-gradient(circle, #262b35 1px, transparent 1px) 0 0 / 22px 22px,
     #181b21;
 }
+/* Shader layers (see app.js): the ocean under the map, and the overlay of
+   ghost borders above it. Without WebGL the ocean
+   canvas stays empty and the dotted background shows through. */
+#ocean-gl { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
 #map {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   display: block;
@@ -71,6 +78,28 @@ header .sub { color: var(--muted); font-weight: normal; font-size: 13px; }
 #status b { color: var(--text); }
 .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }   /* anchored right */
 .controls .icon { display: none; }
+
+/* New game's dropdown menu (New game / Import). */
+.menu-wrap { position: relative; display: flex; }
+.caret, .menu-icon {
+  font-family: "Material Symbols Outlined"; font-weight: normal; font-style: normal;
+  line-height: 1; letter-spacing: normal; text-transform: none; white-space: nowrap;
+}
+.caret { font-size: 18px; margin: -2px -4px -2px 2px; vertical-align: middle; color: var(--muted); }
+.menu {
+  position: absolute; z-index: 30; top: calc(100% + 6px); right: 0;
+  min-width: 220px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--tile-stroke); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  display: flex; flex-direction: column;
+}
+.menu[hidden] { display: none; }
+.controls .menu button {
+  width: auto; height: auto; padding: 7px 10px; background: none;
+  display: flex; align-items: center; gap: 8px; text-align: left; white-space: nowrap;
+}
+.controls .menu button:hover { background: var(--panel2); }
+.menu-icon { font-size: 18px; color: var(--muted); }
 
 /* The panel spans the window's full height with padding around the cards,
    so the cards' shadows aren't clipped by its scroll area; the panel itself
@@ -115,6 +144,12 @@ aside > * { pointer-events: auto; flex-shrink: 0; }
 }
 .map-controls button.reset { font-size: 14px; }
 .map-controls button.coords-btn { margin-bottom: 6px; }
+
+/* WebGL canvas over the map (see mapGL in app.js): ghost tile borders in
+   rings around the map. It's screen-blended, so its black pixels leave the
+   map unchanged. */
+#map-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2;
+          pointer-events: none; mix-blend-mode: screen; }
 .icon {
   font-family: "Material Symbols Outlined";
   font-size: 18px;
@@ -154,6 +189,7 @@ aside > * { pointer-events: auto; flex-shrink: 0; }
   .controls button { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
   .controls .label { display: none; }
   .controls .icon { display: inline; font-size: 20px; }
+  .controls .caret { display: none; }
   header.float { flex-wrap: nowrap; }
   /* Side panel becomes a bottom sheet. */
   aside.float {
@@ -171,8 +207,8 @@ aside > * { pointer-events: auto; flex-shrink: 0; }
   aside .card { box-shadow: none; }
 }
 
-.tile { fill: var(--tile); stroke: var(--tile-stroke); stroke-width: 1; cursor: pointer; }
-.map-border { fill: var(--tile-stroke); pointer-events: none; }
+.tile { fill: var(--tile); stroke: var(--map-stroke); stroke-width: 1; cursor: pointer; }
+.map-border { fill: var(--map-stroke); pointer-events: none; }
 .tile.in-range { fill: var(--range); }
 .tile.move-option { fill: var(--move); }
 /* Hover darkens whatever is on the tile: empty tiles (any highlight) via a
@@ -183,6 +219,7 @@ aside > * { pointer-events: auto; flex-shrink: 0; }
 #map.panning .token:hover { fill: transparent; }
 .coord { fill: #4b5262; font-size: 7px; pointer-events: none; text-anchor: middle; display: none; }
 #map.show-coords .coord { display: inline; }
+.coord.on-player { font-weight: 600; }
 
 .token { cursor: pointer; stroke: none; stroke-linejoin: round; }
 .player.downed { opacity: 0.5; }
@@ -199,6 +236,22 @@ aside > * { pointer-events: auto; flex-shrink: 0; }
 aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .card { background: var(--panel); border-radius: 8px; padding: 12px; }
 .card h2 { font-size: 15px; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
+/* Collapsible cards: clicking the title hides everything but the title. */
+.collapsible > h2 { cursor: pointer; user-select: none; }
+.collapsible > h2::before {
+  /* Material Symbols "expand_more" chevron in a square box, so it turns
+     about its own centre. */
+  content: "expand_more";
+  font-family: "Material Symbols Outlined";
+  font-weight: normal; font-size: 22px; line-height: 1;
+  width: 22px; height: 22px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); margin: -3px -4px -3px -6px;
+  transition: transform .15s;
+}
+.collapsible.collapsed > h2 { margin-bottom: 0; }
+.collapsible.collapsed > h2::before { transform: rotate(-90deg); }
+.collapsible.collapsed > :not(h2) { display: none !important; }
 .card h3 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .muted { color: var(--muted); }
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
@@ -279,6 +332,7 @@ body.picking #map .token { cursor: crosshair; }
 .snapshot .token-dot { width: 11px; height: 11px; }
 .snapshot .stat-n { color: var(--text); }
 .stat-compact { display: none !important; }
+.card h2 select { font-weight: normal; }
 .card h2 .points { margin-left: auto; font-weight: 600; color: var(--muted); }
 @media (max-width: 760px) {
   .stat-full { display: none !important; }

@@ -23,6 +23,15 @@ COLORS = [
 ]
 MAX_FLAG_CHARS = 600_000   # a PNG data URL; the page shrinks uploads first
 
+# Save files (Game.export / Game.from_export). SAVE_ID is checked first on
+# import, so files from anything else are rejected before being read further.
+# Bump SAVE_FORMAT when the saved state changes shape; older formats can then
+# be upgraded in from_export.
+SAVE_ID = "dead-lie-still"
+SAVE_FORMAT = 1
+STATE_KEYS = ("seed", "phase", "round", "entities", "next_id", "round_logs", "winner")
+PHASES = ("setup", "running", "over")
+
 
 def hex_distance(a, b):
     dq = a[0] - b[0]
@@ -292,6 +301,77 @@ class Game:
         history = self.history
         self.__dict__.update(state)
         self.history = history
+
+    # ----------------------------------------------------------- save files
+    @staticmethod
+    def _pack(state):
+        """A game state (or undo snapshot) as JSON-safe data."""
+        out = {k: copy.deepcopy(state[k]) for k in STATE_KEYS}
+        version, internal, gauss = state["rng"].getstate()
+        out["rng"] = [version, list(internal), gauss]
+        return out
+
+    @staticmethod
+    def _unpack(data):
+        if not isinstance(data, dict):
+            raise GameError("The save file is damaged.")
+        missing = [k for k in STATE_KEYS + ("rng",) if k not in data]
+        if missing:
+            raise GameError("The save file is damaged (missing "
+                            + ", ".join(missing) + ").")
+        state = {k: copy.deepcopy(data[k]) for k in STATE_KEYS}
+        ents = state["entities"]
+        if (state["phase"] not in PHASES
+                or not isinstance(state["round"], int)
+                or not isinstance(state["next_id"], int)
+                or not isinstance(ents, dict)
+                or not isinstance(state["round_logs"], list)
+                or any(not isinstance(e, dict) or e.get("id") != k
+                       for k, e in ents.items())
+                or (state["winner"] is not None and state["winner"] not in ents)):
+            raise GameError("The save file is damaged.")
+        try:
+            version, internal, gauss = data["rng"]
+            rng = random.Random()
+            rng.setstate((version, tuple(internal), gauss))
+        except (TypeError, ValueError):
+            raise GameError("The save file is damaged (random state).")
+        state["rng"] = rng
+        return state
+
+    def export(self):
+        """The whole game, including undo history, as JSON-safe data."""
+        return {
+            "game": SAVE_ID,
+            "format": SAVE_FORMAT,
+            "rules": {"radius": RADIUS, "range": RANGE},
+            "state": self._pack(self.__dict__),
+            "history": [self._pack(h) for h in self.history],
+        }
+
+    @classmethod
+    def from_export(cls, data):
+        """A Game from export() data. Raises GameError if it isn't a
+        compatible save."""
+        # The identifier comes first: anything else is not a save of ours.
+        if not isinstance(data, dict) or data.get("game") != SAVE_ID:
+            raise GameError("This file isn't a Dead Lie Still save.")
+        fmt = data.get("format")
+        if not isinstance(fmt, int) or fmt < 1:
+            raise GameError("The save file is damaged (no format version).")
+        if fmt > SAVE_FORMAT:
+            raise GameError("This save was made by a newer version of the "
+                            "game and can't be opened here.")
+        if data.get("rules") != {"radius": RADIUS, "range": RANGE}:
+            raise GameError("This save uses a different map size or range "
+                            "and can't be opened here.")
+        history = data.get("history", [])
+        if not isinstance(history, list):
+            raise GameError("The save file is damaged.")
+        g = cls.__new__(cls)
+        g.__dict__.update(cls._unpack(data.get("state")))
+        g.history = [cls._unpack(h) for h in history]
+        return g
 
     # ------------------------------------------------------------ resolution
     def resolve_round(self):
@@ -574,9 +654,6 @@ class Game:
             if to:
                 ents[to]["B"] += amount
             if killer:
-                ents[killer]["B"] += amount
-                log(f"{e['name']}'s killer is {name(killer)}, who receives "
-                    f"{amount} B.")
                 tell(e, f"You were eliminated. Your killer is "
                         f"{name(killer)}.")
             else:

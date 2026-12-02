@@ -311,3 +311,64 @@ def test_target_told_of_hits_and_misses_but_not_attacker():
     assert any("failed: you were out of range" in t for t in log)
     assert not any("A" in t.split() or "B" in t.split() for t in log)
     assert g.entities[x]["lives"] == 2
+
+
+# ---------------------------------------------------------------- save files
+import json
+
+import pytest
+
+from game import GameError, SAVE_ID
+
+
+def play_round(g, a, b):
+    atk(g, a, b)
+    trade(g, b, a, "R", pri=False)
+    g.resolve_round()
+
+
+def test_export_import_round_trip_continues_identically():
+    g, (a, b, c) = setup(("A", (0, 0)), ("B", (1, 0)), ("C", (0, 1)))
+    st(g, a, R=4)
+    st(g, b, R=4)
+    play_round(g, a, b)
+    data = json.loads(json.dumps(g.export()))      # through real JSON
+    assert data["game"] == SAVE_ID
+    h = g.from_export(data)
+    assert h.to_dict() == g.to_dict()
+    # Same random state and history: both games play on identically,
+    # including tiebreak rolls, and both can undo.
+    for x in (g, h):
+        atk(x, a, b)
+        atk(x, c, b)
+        x.resolve_round()
+    assert h.to_dict() == g.to_dict()
+    h.undo()
+    g.undo()
+    assert h.to_dict() == g.to_dict()
+
+
+def test_import_checks_game_identifier_first():
+    with pytest.raises(GameError, match="isn't a Dead Lie Still save"):
+        Game.from_export({"game": "something-else", "format": 1})
+    with pytest.raises(GameError, match="isn't a Dead Lie Still save"):
+        Game.from_export([1, 2, 3])
+
+
+def test_import_rejects_newer_format_and_other_rules():
+    g, _ = setup(("A", (0, 0)), ("B", (1, 0)))
+    data = g.export()
+    with pytest.raises(GameError, match="newer version"):
+        Game.from_export({**data, "format": data["format"] + 1})
+    with pytest.raises(GameError, match="different map"):
+        Game.from_export({**data, "rules": {"radius": 9, "range": 2}})
+
+
+def test_import_rejects_damaged_state():
+    g, _ = setup(("A", (0, 0)), ("B", (1, 0)))
+    data = g.export()
+    broken = {**data, "state": {k: v for k, v in data["state"].items() if k != "entities"}}
+    with pytest.raises(GameError, match="damaged"):
+        Game.from_export(broken)
+    with pytest.raises(GameError, match="damaged"):
+        Game.from_export({**data, "state": {**data["state"], "phase": "nope"}})

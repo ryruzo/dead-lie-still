@@ -58,6 +58,22 @@ def new_game():
     return state()
 
 
+@app.get("/api/export")
+def export_game():
+    with lock:
+        return jsonify(game.export())
+
+
+@app.post("/api/import")
+def import_game():
+    global game
+    data = request.get_json(silent=True)
+    imported = Game.from_export(data)   # raises GameError if incompatible
+    with lock:
+        game = imported
+    return state()
+
+
 @app.post("/api/player")
 def add_player():
     with lock:

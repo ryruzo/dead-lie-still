@@ -134,6 +134,8 @@ function clampAxis(start, s, half, lo, hi) {
   return Math.max(-half - lo * s, Math.min(half - hi * s, start));
 }
 function applyView() {
+  mapGL.requestDraw();    // the shader layers follow the view
+  oceanGL.requestDraw();
   if (!view) return fitView();
   const I = insets(), ext = mapExtent(), maxS = maxScale(I);
   // Keep the world point at the centre of the uncovered area fixed.
@@ -321,6 +323,8 @@ function initViewport() {
     try { localStorage.setItem("showCoords", on ? "1" : "0"); } catch (e) {}
   };
   $("toggle-coords").onclick = () => setCoords(!showCoords);
+
+  oceanGL.start();
   setCoords(showCoords);
   const ro = new ResizeObserver(() => applyView());
   for (const el of [svg, $("topbar"), $("panel")]) ro.observe(el);
@@ -366,6 +370,278 @@ function hexPoints(cx, cy, R, a0, a1) {
 }
 
 const RANGE_BAND = 5;   // width of the in-range band on occupied tiles
+
+// ---- WebGL shader layers
+// A full-window canvas drawn by one fragment shader that works in map
+// units: uFx, uFy and uOff turn a device pixel into the map point under it,
+// following the SVG's pan and zoom. Returns null when WebGL or the shader
+// is unavailable, in which case the layer is simply skipped.
+function shaderLayer(canvasId, FRAG, names) {
+  const VERT = `attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+  const canvas = $(canvasId);
+  let gl;
+  const U = {};
+  try {
+    gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false });
+    if (!gl) return null;
+    const sh = (type, src) => {
+      const o = gl.createShader(type);
+      gl.shaderSource(o, src); gl.compileShader(o);
+      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+      return o;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(prog, "a");
+    gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    for (const n of ["uFx", "uFy", "uOff", ...names]) U[n] = gl.getUniformLocation(prog, n);
+  } catch (e) {
+    console.warn(`Shader layer ${canvasId} unavailable:`, e);
+    return null;
+  }
+  return {
+    gl, U, canvas,
+    // Size the canvas, clear it and set the view uniforms. False when
+    // there's nothing to draw yet (no game state or no layout).
+    begin() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const ctm = $("map").getScreenCTM();
+      if (!S || !ctm) return false;
+      // Device pixel (fx, fy from the bottom left) -> client point -> map point.
+      const m = ctm.inverse(), rect = canvas.getBoundingClientRect();
+      const L = rect.left, B = rect.top + h / dpr;
+      gl.uniform2f(U.uFx, m.a / dpr, m.b / dpr);
+      gl.uniform2f(U.uFy, -m.c / dpr, -m.d / dpr);
+      gl.uniform2f(U.uOff, m.a * L + m.c * B + m.e, m.b * L + m.d * B + m.f);
+      return true;
+    },
+    draw() { gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); },
+  };
+}
+
+// Map overlay drawn by a fragment shader: GHOST_RINGS rings of ghost tile
+// borders past the map's edge, fading out continuously with (hexagonal)
+// distance from the centre. For each pixel it finds the map point under it,
+// the nearest hexagon and the distance to that hexagon's edge. It redraws
+// only when the view changes.
+const GHOST_RINGS = 3;
+const mapGL = (() => {
+  const FRAG = `
+precision highp float;
+uniform vec2 uFx, uFy, uOff;
+uniform float uSize, uRadius, uGhost;
+const float SQ3 = 1.7320508;
+vec3 cube(vec2 p) {                           // map point -> fractional cube
+  float q = (SQ3 / 3.0 * p.x - p.y / 3.0) / uSize, r = (2.0 / 3.0 * p.y) / uSize;
+  return vec3(q, r, -q - r);
+}
+vec2 hexRound(vec2 p) {                       // map point -> axial (q, r)
+  vec3 c = cube(p);
+  vec3 rc = floor(c + 0.5), dc = abs(rc - c);
+  if (dc.x > dc.y && dc.x > dc.z) rc.x = -rc.y - rc.z; else if (dc.y > dc.z) rc.y = -rc.x - rc.z;
+  return rc.xy;
+}
+float hexDist(vec2 h) { return max(max(abs(h.x), abs(h.y)), abs(h.x + h.y)); }
+void main() {
+  vec2 p = uFx * gl_FragCoord.x + uFy * gl_FragCoord.y + uOff;
+  vec2 h = hexRound(p);
+  float hd = hexDist(h), len = length(p);
+  // The map's outer edge counts as on the map: just outside it, a point
+  // nudged toward the centre lands on the map.
+  vec2 pin = len > 0.0 ? p - p / len * 3.0 : p;
+  bool onMap = hd <= uRadius || hexDist(hexRound(pin)) <= uRadius;
+  if (!onMap && hd > uRadius + uGhost + 1.0) discard;
+  vec2 d = p - uSize * vec2(SQ3 * (h.x + h.y / 2.0), 1.5 * h.y);
+  float edge = uSize * SQ3 / 2.0 - max(abs(d.x), max(abs(0.5 * d.x + SQ3 / 2.0 * d.y),
+                                                     abs(0.5 * d.x - SQ3 / 2.0 * d.y)));
+  // Ghost fade: 1 at the map's edge, 0 by the outer edge of the last ring,
+  // following hexagonal distance so it runs parallel to the rings.
+  vec3 c = abs(cube(p));
+  float dc = max(max(c.x, c.y), c.z);
+  float fade = onMap ? 1.0 : 1.0 - smoothstep(uRadius + 0.5, uRadius + uGhost + 0.6, dc);
+  vec3 col = vec3(0.0);
+  if (!onMap) {
+    // A 1-unit line like the real tile strokes, screen-blended to about
+    // their colour at full strength.
+    float line = 1.0 - smoothstep(0.6, 1.2, edge);
+    col += vec3(0.15, 0.16, 0.19) * 0.42 * line * fade;
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+  let layer = null, pending = 0, failed = false;
+  function ready() {
+    if (!layer && !failed) {
+      layer = shaderLayer("map-gl", FRAG, ["uSize", "uRadius", "uGhost"]);
+      failed = !layer;
+    }
+    return !failed;
+  }
+
+  function draw() {
+    if (!layer.begin()) return;
+    const { gl, U } = layer;
+    gl.uniform1f(U.uSize, SIZE);
+    gl.uniform1f(U.uRadius, S.radius);
+    gl.uniform1f(U.uGhost, GHOST_RINGS);
+    layer.draw();
+  }
+
+  return {
+    // Redraw once on the next frame (the view changed).
+    requestDraw() {
+      if (pending || !ready()) return;
+      pending = requestAnimationFrame(() => { pending = 0; draw(); });
+    },
+  };
+})();
+
+// Ocean behind the map, drawn by a fragment shader in map units so it pans
+// and zooms with the map, evenly over the whole background. The water is
+// 3D noise (x, y, time): the pattern evolves in place, each finer octave
+// changing faster, rather than a fixed image drifting. Domain warping gives
+// it a fluid look, and thin ridges of the noise read as faint caustics.
+// It animates while the page is visible, or draws once per view change if
+// reduced motion is on.
+const oceanGL = (() => {
+  const FRAG = `
+precision highp float;
+uniform vec2 uFx, uFy, uOff;
+uniform float uTime;
+float hash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise(vec3 x) {
+  vec3 i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x),
+                 mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
+                 mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 4.1); a *= 0.5; }
+  return v;
+}
+void main() {
+  vec2 p = uFx * gl_FragCoord.x + uFy * gl_FragCoord.y + uOff;
+  vec2 s = p / 110.0;
+  float t = uTime;
+  vec2 warp = vec2(fbm(vec3(s, t * 0.045)), fbm(vec3(s + vec2(5.2, 1.3), t * 0.045 + 7.0)));
+  float n = fbm(vec3(s * 1.7 + warp * 1.7, t * 0.07));
+  float ridge = pow(1.0 - abs(n * 2.0 - 1.0), 10.0);         // thin caustic lines
+
+  vec3 dark = vec3(0.074, 0.080, 0.091), light = vec3(0.087, 0.094, 0.105);
+  vec3 col = mix(dark, light, clamp((n - 0.5) * 1.4 + 0.5, 0.0, 1.0));
+  col += vec3(0.015, 0.016, 0.018) * ridge;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let layer = null, raf = 0, pending = 0, failed = false;
+  function ready() {
+    if (!layer && !failed) { layer = shaderLayer("ocean-gl", FRAG, ["uTime"]); failed = !layer; }
+    return !failed;
+  }
+  function draw() {
+    if (!layer.begin()) return;
+    const { gl, U } = layer;
+    // Not wrapped: a jump in time would visibly change the pattern, and
+    // float precision is fine for days.
+    gl.uniform1f(U.uTime, still ? 0 : performance.now() / 1000);
+    layer.draw();
+  }
+  function loop() { raf = requestAnimationFrame(loop); draw(); }
+  return {
+    start() { if (ready() && !still && !raf) loop(); },
+    requestDraw() {
+      if (raf || pending || !ready()) return;
+      pending = requestAnimationFrame(() => { pending = 0; if (!raf) draw(); });
+    },
+  };
+})();
+
+// ---- coordinate labels drawn over players
+// The label's text is light or dark, whichever contrasts more with what is
+// behind it: a player's colour, or the part of their flag under the label.
+const TILE_RGB = [0x20, 0x24, 0x2c];          // --tile, behind downed players
+const LABEL_LIGHT = "#ffffff", LABEL_DARK = "#15171c";
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function luminance([r, g, b]) {
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+function labelColor(rgb) {
+  const L = luminance(rgb);
+  const vsLight = 1.05 / (L + 0.05);
+  const vsDark = (L + 0.05) / (luminance(hexRgb(LABEL_DARK)) + 0.05);
+  return vsDark > vsLight ? LABEL_DARK : LABEL_LIGHT;
+}
+
+// Flags are scaled once to a small grid so the colour at a point can be
+// read; the map re-renders when a flag finishes loading.
+const FLAG_GRID = 32;
+const flagPixels = new Map();   // flag data URL -> pixel data (null while loading)
+function flagRgbAt(url, u, v) {
+  if (!flagPixels.has(url)) {
+    flagPixels.set(url, null);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = c.height = FLAG_GRID;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, FLAG_GRID, FLAG_GRID);
+      try { flagPixels.set(url, ctx.getImageData(0, 0, FLAG_GRID, FLAG_GRID).data); renderMap(); } catch (e) {}
+    };
+    img.src = url;
+  }
+  const d = flagPixels.get(url);
+  if (!d) return null;
+  const px_ = Math.min(FLAG_GRID - 1, Math.max(0, Math.floor(u * FLAG_GRID)));
+  const py_ = Math.min(FLAG_GRID - 1, Math.max(0, Math.floor(v * FLAG_GRID)));
+  const i = (py_ * FLAG_GRID + px_) * 4, a = d[i + 3] / 255;
+  // Transparent flag pixels show the tile through.
+  return [0, 1, 2].map((k) => d[i + k] * a + TILE_RGB[k] * (1 - a));
+}
+
+// Average colour behind a label box, sampled on a small grid. looks[i] is
+// how wedge i of the tile is drawn: {rgb} or {flag, box: [x, y, w, h]}.
+function rgbBehind(cx, cy, n, looks, box) {
+  const [bx, by, bw, bh] = box;
+  const sum = [0, 0, 0];
+  let count = 0;
+  for (let gy = 0; gy < 3; gy++) for (let gx = 0; gx < 5; gx++) {
+    const x = bx + bw * (gx + 0.5) / 5, y = by + bh * (gy + 0.5) / 3;
+    let i = 0;
+    if (n > 1) {
+      const a = Math.atan2(y - cy, x - cx) + Math.PI / 2;      // 0 = top
+      i = Math.floor((((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI / n)) % n;
+    }
+    const L = looks[i];
+    let rgb = L.rgb;
+    if (L.flag) {
+      const [fx, fy, fw, fh] = L.box;
+      rgb = flagRgbAt(L.flag, (x - fx) / fw, (y - fy) / fh);
+      if (!rgb) continue;
+    }
+    if (L.downed) rgb = rgb.map((c, k) => (c + TILE_RGB[k]) / 2);   // opacity 0.5
+    for (let k = 0; k < 3; k++) sum[k] += rgb[k];
+    count++;
+  }
+  return count ? sum.map((c) => c / count) : TILE_RGB;
+}
 
 function renderMap() {
   const svg = $("map");
@@ -422,7 +698,7 @@ function renderMap() {
     if (!e.pos) continue;
     (byTile[e.pos.join(",")] ||= []).push(e);
   }
-  const fills = [], rings = [];
+  const fills = [], rings = [], labels = [];
   let selEl = "";            // drawn last, above the bands
   const ringPts = (cx, cy) =>
     // Stroke centred RANGE_BAND / 2 inside the edge (radius SIZE - 1), so its
@@ -442,6 +718,7 @@ function renderMap() {
     const inRange = !moveMode && selPlayer && !ownTile &&
                     hexDist(selPlayer.pos, [q, r]) <= S.range;
     const cropR = SIZE - 1 - (RANGE_BAND - 0.5) / (SQ3 / 2);   // 0.5 under the band
+    const looks = [];
     group.forEach((e, i) => {
       const a0 = -Math.PI / 2 + (2 * Math.PI * i) / n, a1 = a0 + (2 * Math.PI) / n;
       const P = n === 1 ? hexPoints(cx, cy, SIZE - 1) : hexPoints(cx, cy, SIZE - 1, a0, a1);
@@ -455,11 +732,13 @@ function renderMap() {
         for (const [x, y] of P) { mx = Math.max(mx, Math.abs(x - gx)); my = Math.max(my, Math.abs(y - gy)); }
         const asp = e.flag_aspect || 1;
         const hw = Math.max(mx, my * asp), hh = hw / asp;
+        looks[i] = { flag: e.flag, box: [gx - hw, gy - hh, 2 * hw, 2 * hh], downed: e.lives <= 0 };
         look = `<clipPath id="clip-${e.id}"><polygon points="${pts}"/></clipPath>` +
           `<image href="${e.flag}" x="${gx - hw}" y="${gy - hh}" width="${2 * hw}" height="${2 * hh}" ` +
           `preserveAspectRatio="none" clip-path="url(#clip-${e.id})"/>`;
       } else {
         look = `<polygon points="${pts}" fill="${e.color}"/>`;
+        looks[i] = { rgb: hexRgb(e.color), downed: e.lives <= 0 };
       }
       const banded = inRange || (ownTile && e.id !== selected);
       if (banded) {
@@ -477,6 +756,11 @@ function renderMap() {
         `fill="transparent" data-id="${e.id}" data-q="${q}" data-r="${r}"></polygon></g>`;
       if (e.id === selected) selEl = el; else fills.push(el);
     });
+    // The tile's coordinates, redrawn above the players in a colour that
+    // reads against them (box: roughly the 7px label's extent).
+    const ly = cy + SIZE * 0.62;
+    const fill = labelColor(rgbBehind(cx, cy, n, looks, [cx - 8, ly - 6, 16, 7]));
+    labels.push(`<text class="coord on-player" x="${cx}" y="${ly}" style="fill:${fill}">${q},${r}</text>`);
     // Keep move options visible on occupied tiles with a green ring.
     if (moveMode && planned && hexDist(planned, [q, r]) === 1) {
       rings.push(`<polygon class="ring move" points="${hexWedge(cx, cy, SIZE - 3)}"/>`);
@@ -484,7 +768,7 @@ function renderMap() {
       rings.push(`<polygon class="ring range" points="${ringPts(cx, cy)}"/>`);
     }
   }
-  out.push(...fills, ...rings, selEl);   // selected player on top
+  out.push(...fills, ...rings, selEl, ...labels);   // selected player on top, labels above all
   svg.innerHTML = out.join("");
 
   let hint = "";
@@ -994,6 +1278,23 @@ $("entities").addEventListener("click", (ev) => {
   render();
 });
 
+// Collapsible cards: click a card's title to hide or show its contents.
+// Controls inside the title (e.g. the round picker) keep working normally.
+// The state is remembered per browser; storage may be unavailable.
+const COLLAPSE_KEY = "dls-collapsed";
+try {
+  for (const id of JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "[]"))
+    $(id)?.classList.add("collapsed");
+} catch {}
+document.addEventListener("click", (ev) => {
+  const h2 = ev.target.closest(".collapsible > h2");
+  if (!h2 || ev.target.closest("button, select, input, label, a")) return;
+  h2.parentElement.classList.toggle("collapsed");
+  try {
+    const ids = [...document.querySelectorAll(".collapsible.collapsed")].map((c) => c.id);
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify(ids));
+  } catch {}
+});
 $("log-round").onchange = (ev) => { logRound = +ev.target.value; renderLog(); };
 $("btn-add").onclick = () => { api("/api/player", { name: $("new-name").value }); $("new-name").value = ""; };
 $("new-name").onkeydown = (ev) => { if (ev.key === "Enter") $("btn-add").click(); };
@@ -1048,17 +1349,79 @@ $("btn-undo").onclick = async () => {
   if (!ok) return;
   logRound = null; api("/api/undo", {});
 };
-$("btn-new").onclick = async () => {
+// Client-side state that belongs to the old game, cleared when the game is
+// replaced (player ids are reused).
+function resetClient() {
+  selected = null; moveMode = false; logRound = null; view = null;
+  for (const k in formMemo) delete formMemo[k];
+}
+
+// ---- export: the whole game (with undo history) as a .json download
+$("btn-export").onclick = async () => {
+  const res = await fetch("/api/export");
+  if (!res.ok) { toast("The game could not be exported."); return; }
+  const blob = new Blob([JSON.stringify(await res.json())], { type: "application/json" });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const label = S.phase === "setup" ? "setup" : S.phase === "over" ? "finished" : `round-${S.round}`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `dead-lie-still-${label}-${stamp}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// ---- New game menu: start fresh, or import a saved game
+const newMenu = $("new-menu");
+function setNewMenu(open) {
+  newMenu.hidden = !open;
+  $("btn-new").setAttribute("aria-expanded", open);
+  if (open) newMenu.querySelector("button").focus();
+}
+$("btn-new").onclick = (ev) => { ev.stopPropagation(); setNewMenu(newMenu.hidden); };
+document.addEventListener("click", (ev) => {
+  if (!newMenu.hidden && !ev.target.closest(".menu-wrap")) setNewMenu(false);
+});
+newMenu.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") { setNewMenu(false); $("btn-new").focus(); }
+});
+
+$("menu-new").onclick = async () => {
+  setNewMenu(false);
   const ok = await confirmDialog({
     title: "Start a new game?",
-    body: "The current game is discarded and can't be recovered.",
+    body: "The current game is discarded and can't be recovered. Export it first to keep it.",
     ok: "New game",
     danger: true,
   });
   if (!ok) return;
-  selected = null; moveMode = false; logRound = null; view = null;
-  for (const k in formMemo) delete formMemo[k];   // player ids are reused
+  resetClient();
   api("/api/new", {});
+};
+
+$("menu-import").onclick = () => { setNewMenu(false); $("import-file").click(); };
+$("import-file").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";            // choosing the same file again still fires
+  if (!file) return;
+  let data;
+  try { data = JSON.parse(await file.text()); } catch (e) {
+    toast("That file isn't valid JSON."); return;
+  }
+  // Same first check as the server: the game identifier.
+  if (!data || data.game !== "dead-lie-still") { toast("This file isn't a Dead Lie Still save."); return; }
+  const st = data.state || {};
+  const players = Object.values(st.entities || {});
+  const where = st.phase === "setup" ? "in setup" : st.phase === "over" ? "finished" : `round ${st.round}`;
+  const ok = await confirmDialog({
+    title: "Import this game?",
+    body: `${file.name}: ${players.length} player${players.length === 1 ? "" : "s"}, ${where}. ` +
+          "The current game is replaced and can't be recovered.",
+    ok: "Import",
+    danger: true,
+  });
+  if (!ok) return;
+  resetClient();
+  api("/api/import", data);
 };
 
 initViewport();
